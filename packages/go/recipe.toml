@@ -64,7 +64,6 @@ export CGO_ENABLED=0
 
 "${DEST}/bin/go" version | tee "${WORK_DIR}/go-version.txt"
 grep -q "go${PKG_VERSION}" "${WORK_DIR}/go-version.txt"
-"${DEST}/bin/gofmt" -l /dev/null
 
 SMOKE_DIR="${WORK_DIR}/smoke"
 mkdir -p "${SMOKE_DIR}"
@@ -111,7 +110,7 @@ func TestDigest(t *testing.T) {
 }
 EOF
 
-(cd "${SMOKE_DIR}" && "${DEST}/bin/go" test -v ./... && "${DEST}/bin/go" build -o "${SMOKE_DIR}/app" .)
+(cd "${SMOKE_DIR}" && "${DEST}/bin/gofmt" -l "${SMOKE_DIR}/main.go" && "${DEST}/bin/go" test -v ./... && "${DEST}/bin/go" build -o "${SMOKE_DIR}/app" .)
 OUT="$("${SMOKE_DIR}/app")"
 echo "  -> Go smoke app output: ${OUT}"
 grep -q "go${PKG_VERSION}" <<< "${OUT}"
