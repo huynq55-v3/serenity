@@ -1,0 +1,9 @@
+[package]
+name = "golang"
+version = "1.27.4"
+arch = "any"
+description = "Go programming language toolchain meta-package (installs go)"
+deps = ["go"]
+
+[source]
+type = "meta"

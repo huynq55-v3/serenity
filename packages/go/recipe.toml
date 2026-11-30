@@ -1,0 +1,129 @@
+[package]
+name = "go"
+version = "1.27.4"
+arch = "x86_64-gnu"
+description = "Go programming language (golang) toolchain: go, gofmt, compiler & standard library"
+deps = ["serenity-base"]
+
+[source]
+type = "custom"
+script = '''
+URL="https://dl.google.com/go/go${PKG_VERSION}.linux-amd64.tar.gz"
+EXPECTED_SHA256="7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
+TAR_PATH="${WORK_DIR}/go.tar.gz"
+PREFIX="/opt/go"
+DEST="${STAGE_DIR}${PREFIX}"
+
+echo "  -> Downloading ${URL}..."
+curl -fL --retry 3 "${URL}" -o "${TAR_PATH}"
+
+ACTUAL_SHA256="$(sha256sum "${TAR_PATH}" | awk '{print $1}')"
+if [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+    echo "ERROR: SHA-256 mismatch for ${URL} (expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256})" >&2
+    exit 1
+fi
+
+UNPACK_DIR="${WORK_DIR}/unpacked"
+mkdir -p "${UNPACK_DIR}"
+tar -xzf "${TAR_PATH}" -C "${UNPACK_DIR}"
+rm -f "${TAR_PATH}"
+test -x "${UNPACK_DIR}/go/bin/go"
+test -x "${UNPACK_DIR}/go/bin/gofmt"
+
+mkdir -p "$(dirname "${DEST}")"
+mv "${UNPACK_DIR}/go" "${DEST}"
+
+# Real symlinks (not shell wrappers) so `go` resolves GOROOT=/opt/go automatically
+# even in Nushell or IDEs that never source /etc/profile.d.
+mkdir -p "${STAGE_DIR}/usr/bin"
+ln -sfn "${PREFIX}/bin/go" "${STAGE_DIR}/usr/bin/go"
+ln -sfn "${PREFIX}/bin/gofmt" "${STAGE_DIR}/usr/bin/gofmt"
+
+# Every ELF in bin/ and pkg/tool/linux_amd64/ must be static or only require glibc libs
+# shipped in serenity-base.
+allowed=" libc.so.6 libm.so.6 libdl.so.2 librt.so.1 libpthread.so.0 libresolv.so.2 ld-linux-x86-64.so.2 "
+for f in "${DEST}"/bin/* "${DEST}"/pkg/tool/linux_amd64/*; do
+    [ -f "${f}" ] && [ ! -L "${f}" ] || continue
+    file_hdr="$(head -c 4 "${f}" 2>/dev/null || true)"
+    [ "${file_hdr}" = $'\x7fELF' ] || continue
+    needed="$(objdump -p "${f}" 2>/dev/null | awk '/NEEDED/ {print $2}' || true)"
+    for need in ${needed}; do
+        case "${allowed}" in
+            *" ${need} "*) continue ;;
+        esac
+        echo "ERROR: $(basename "${f}") needs ${need}, which Serenity base does not guarantee" >&2
+        exit 1
+    done
+done
+
+# Smoke test the staged Go toolchain in an isolated work directory.
+export GOROOT="${DEST}"
+export GOPATH="${WORK_DIR}/gopath"
+export GOCACHE="${WORK_DIR}/gocache"
+export CGO_ENABLED=0
+
+"${DEST}/bin/go" version | tee "${WORK_DIR}/go-version.txt"
+grep -q "go${PKG_VERSION}" "${WORK_DIR}/go-version.txt"
+"${DEST}/bin/gofmt" -l /dev/null
+
+SMOKE_DIR="${WORK_DIR}/smoke"
+mkdir -p "${SMOKE_DIR}"
+cat > "${SMOKE_DIR}/go.mod" <<'EOF'
+module serenity.local/smoke
+
+go 1.24
+EOF
+
+cat > "${SMOKE_DIR}/main.go" <<'EOF'
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"runtime"
+)
+
+func Digest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return fmt.Sprintf("%x", sum[:4])
+}
+
+func main() {
+	payload, _ := json.Marshal(map[string]string{
+		"version": runtime.Version(),
+		"arch":    runtime.GOOS + "/" + runtime.GOARCH,
+		"digest":  Digest("serenity"),
+	})
+	fmt.Println(string(payload))
+}
+EOF
+
+cat > "${SMOKE_DIR}/main_test.go" <<'EOF'
+package main
+
+import "testing"
+
+func TestDigest(t *testing.T) {
+	if got := Digest("serenity"); len(got) != 8 {
+		t.Fatalf("unexpected digest length: %q", got)
+	}
+}
+EOF
+
+(cd "${SMOKE_DIR}" && "${DEST}/bin/go" test -v ./... && "${DEST}/bin/go" build -o "${SMOKE_DIR}/app" .)
+OUT="$("${SMOKE_DIR}/app")"
+echo "  -> Go smoke app output: ${OUT}"
+grep -q "go${PKG_VERSION}" <<< "${OUT}"
+rm -rf "${GOPATH}" "${GOCACHE}" "${SMOKE_DIR}" "${WORK_DIR}/go-version.txt"
+'''
+
+[install.inline]
+"etc/profile.d/go.sh" = '''export GOROOT="/opt/go"
+export GOPATH="${GOPATH:-$HOME/go}"
+case ":${PATH}:" in
+    *":${GOPATH}/bin:"*) ;;
+    *) PATH="${PATH}:${GOPATH}/bin" ;;
+esac
+export PATH
+'''
