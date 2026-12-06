@@ -264,6 +264,10 @@ jobs:
                 sudo apt-get update
                 sudo apt-get install -y --no-install-recommends \
                   zstd curl ca-certificates tar gzip binutils
+              elif [ "${{ matrix.package }}" = "ncdu" ]; then
+                sudo apt-get update
+                sudo apt-get install -y --no-install-recommends \
+                  zstd ncdu ncurses-base ncurses-term
               else
                 command -v zstd >/dev/null && command -v git >/dev/null || (sudo apt-get update && sudo apt-get install -y zstd git)
               fi
