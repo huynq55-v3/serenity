@@ -1,6 +1,6 @@
 [package]
 name = "cosmic-files"
-version = "0.1.2"
+version = "0.1.3"
 arch = "x86_64-gnu"
 description = "COSMIC Files native Wayland file manager (Rust + libcosmic) and xdg-open helper"
 deps = ["clibrary"]
@@ -32,6 +32,11 @@ case "$TARGET" in
     antigravity://*)
         if [ -x /usr/bin/antigravity ]; then
             exec /usr/bin/antigravity "$TARGET"
+        fi
+        ;;
+    cursor://*)
+        if [ -x /usr/bin/cursor ]; then
+            exec /usr/bin/cursor --open-url "$TARGET"
         fi
         ;;
     steam://*)

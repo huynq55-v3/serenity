@@ -1,0 +1,160 @@
+[package]
+name = "cursor"
+version = "3.33.38"
+arch = "x86_64-gnu"
+description = "Cursor AI Code Editor (Wayland native, repacked from official .deb)"
+deps = ["clibrary", "serenity-base"]
+
+[source]
+type = "custom"
+script = '''
+URL="https://api2.cursor.sh/updates/download/golden/linux-x64-deb/cursor/3.33"
+DEB_PATH="${WORK_DIR}/cursor.deb"
+DEB_EXTRACT="${WORK_DIR}/deb_extract"
+DEB_ROOT="${WORK_DIR}/deb_root"
+
+echo "  -> Downloading ${URL}..."
+curl -fL --retry 3 "${URL}" -o "${DEB_PATH}"
+
+mkdir -p "${DEB_EXTRACT}" "${DEB_ROOT}"
+(cd "${DEB_EXTRACT}" && ar x "${DEB_PATH}")
+rm -f "${DEB_PATH}"
+
+DATA_TAR="$(find "${DEB_EXTRACT}" -maxdepth 1 -name 'data.tar.*' | head -n 1)"
+if [ -z "${DATA_TAR}" ]; then
+    echo "ERROR: No data.tar.* found inside cursor .deb" >&2
+    exit 1
+fi
+echo "  -> Extracting ${DATA_TAR}..."
+tar -xf "${DATA_TAR}" -C "${DEB_ROOT}"
+rm -rf "${DEB_EXTRACT}"
+
+APP_SRC=""
+for cand in "${DEB_ROOT}/usr/share/cursor" "${DEB_ROOT}/opt/cursor"; do
+    if [ -x "${cand}/cursor" ]; then
+        APP_SRC="${cand}"
+        break
+    fi
+done
+if [ -z "${APP_SRC}" ]; then
+    echo "ERROR: Could not locate cursor binary inside extracted .deb" >&2
+    find "${DEB_ROOT}" -maxdepth 4 >&2
+    exit 1
+fi
+
+mkdir -p "${STAGE_DIR}/usr/share" "${STAGE_DIR}/usr/bin" \
+         "${STAGE_DIR}/usr/share/applications" \
+         "${STAGE_DIR}/usr/share/icons/hicolor/256x256/apps" \
+         "${STAGE_DIR}/usr/share/icons/hicolor/scalable/apps"
+
+mv "${APP_SRC}" "${STAGE_DIR}/usr/share/cursor"
+
+# Normalize chrome-sandbox permissions for rootless staging & unprivileged user namespaces.
+if [ -e "${STAGE_DIR}/usr/share/cursor/chrome-sandbox" ]; then
+    chmod 0755 "${STAGE_DIR}/usr/share/cursor/chrome-sandbox"
+fi
+
+# Locate and stage Cursor icon (PNG and optional SVG).
+ICON_FOUND=0
+for png_cand in \
+    "${DEB_ROOT}/usr/share/pixmaps/co.anysphere.cursor.png" \
+    "${DEB_ROOT}/usr/share/pixmaps/cursor.png"; do
+    if [ -f "${png_cand}" ]; then
+        cp -L "${png_cand}" "${STAGE_DIR}/usr/share/icons/hicolor/256x256/apps/cursor.png"
+        ICON_FOUND=1
+        break
+    fi
+done
+if [ "${ICON_FOUND}" -eq 0 ]; then
+    PNG_ALT="$(find "${DEB_ROOT}/usr/share/icons" "${STAGE_DIR}/usr/share/cursor/resources" -type f -iname '*cursor*.png' 2>/dev/null | head -n 1 || true)"
+    if [ -n "${PNG_ALT}" ] && [ -f "${PNG_ALT}" ]; then
+        cp -L "${PNG_ALT}" "${STAGE_DIR}/usr/share/icons/hicolor/256x256/apps/cursor.png"
+        ICON_FOUND=1
+    fi
+fi
+
+SVG_ALT="$(find "${DEB_ROOT}/usr/share" "${STAGE_DIR}/usr/share/cursor/resources" -type f -iname '*cursor*.svg' 2>/dev/null | head -n 1 || true)"
+if [ -n "${SVG_ALT}" ] && [ -f "${SVG_ALT}" ]; then
+    cp -L "${SVG_ALT}" "${STAGE_DIR}/usr/share/icons/hicolor/scalable/apps/cursor.svg"
+    ICON_FOUND=1
+fi
+
+if [ "${ICON_FOUND}" -eq 0 ]; then
+    echo "ERROR: No Cursor application icon found in .deb" >&2
+    exit 1
+fi
+
+rm -rf "${DEB_ROOT}"
+
+# Smoke checks on staged Electron binary.
+CURSOR_BIN="${STAGE_DIR}/usr/share/cursor/cursor"
+test -x "${CURSOR_BIN}"
+HDR="$(head -c 4 "${CURSOR_BIN}")"
+[ "${HDR}" = $'\x7fELF' ] || { echo "ERROR: ${CURSOR_BIN} is not an ELF binary" >&2; exit 1; }
+echo "  -> Cursor ELF NEEDED:"
+objdump -p "${CURSOR_BIN}" | awk '/NEEDED/ {print "     " $2}'
+if [ -f "${STAGE_DIR}/usr/share/cursor/resources/app/package.json" ]; then
+    python3 - "${STAGE_DIR}/usr/share/cursor/resources/app/package.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+print(f"  -> Staged Cursor app package.json version: {data.get('version', 'unknown')}")
+PY
+fi
+'''
+
+[install.scripts]
+"usr/bin/cursor" = '''#!/bin/sh
+if [ -z "${LANG:-}" ] || [ "${LANG}" = "C" ] || [ "${LANG}" = "POSIX" ]; then
+    if [ -d /usr/lib/locale/en_US.utf8 ]; then
+        export LANG="en_US.UTF-8"
+    elif [ -d /usr/lib/locale/C.utf8 ]; then
+        export LANG="C.UTF-8"
+    fi
+fi
+EXTRA_FLAGS=""
+for drv in /sys/class/drm/card*/device/driver; do
+    if [ -L "$drv" ]; then
+        case "$(readlink "$drv")" in
+            *virtio*) EXTRA_FLAGS="--disable-gpu --disable-gpu-compositing" ;;
+        esac
+    fi
+done
+export ELECTRON_OZONE_PLATFORM_HINT=auto
+exec /usr/share/cursor/cursor --ozone-platform-hint=auto --ozone-platform=wayland $EXTRA_FLAGS "$@"
+'''
+
+[install.inline]
+"usr/share/applications/cursor.desktop" = '''[Desktop Entry]
+Version=1.0
+Name=Cursor
+GenericName=AI Code Editor
+Comment=Cursor AI-first code editor
+Exec=/usr/bin/cursor %F
+Icon=cursor
+Terminal=false
+StartupNotify=true
+StartupWMClass=cursor
+Type=Application
+Categories=Development;IDE;TextEditor;
+Keywords=cursor;editor;ide;ai;code;
+MimeType=application/x-cursor-workspace;
+Actions=new-empty-window;
+
+[Desktop Action new-empty-window]
+Name=New Empty Window
+Exec=/usr/bin/cursor --new-window %F
+'''
+
+"usr/share/applications/cursor-url-handler.desktop" = '''[Desktop Entry]
+Version=1.0
+Name=Cursor - URL Handler
+GenericName=AI Code Editor
+Comment=Open cursor:// URLs in Cursor
+Exec=/usr/bin/cursor --open-url %U
+Icon=cursor
+NoDisplay=true
+Terminal=false
+StartupNotify=true
+Type=Application
+MimeType=x-scheme-handler/cursor;
+'''
