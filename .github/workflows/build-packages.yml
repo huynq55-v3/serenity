@@ -272,6 +272,13 @@ jobs:
                 sudo apt-get update
                 sudo apt-get install -y --no-install-recommends \
                   zstd binutils curl ca-certificates tar xz-utils gzip
+              elif [ "${{ matrix.package }}" = "blender" ]; then
+                sudo apt-get update
+                sudo apt-get install -y --no-install-recommends \
+                  zstd curl ca-certificates tar xz-utils binutils \
+                  libsm6 libice6 libx11-6 libxext6 libxi6 libxfixes3 libxrender1 \
+                  libxkbcommon0 libxxf86vm1 libxcursor1 libxrandr2 \
+                  libgl1 libegl1 libvulkan1 libdecor-0-0 libdecor-0-plugin-1-cairo libdbus-1-3
               else
                 command -v zstd >/dev/null && command -v git >/dev/null || (sudo apt-get update && sudo apt-get install -y zstd git)
               fi

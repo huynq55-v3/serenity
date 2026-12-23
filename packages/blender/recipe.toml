@@ -1,0 +1,179 @@
+[package]
+name = "blender"
+version = "5.3.1"
+arch = "x86_64-gnu"
+description = "Blender 5.3.1 3D creation suite (modeling, sculpting, animation, rendering, Cycles/EEVEE)"
+deps = ["clibrary", "serenity-base"]
+
+[source]
+type = "custom"
+script = '''
+BLENDER_MINOR="${PKG_VERSION%.*}"
+URL="https://download.blender.org/release/Blender${BLENDER_MINOR}/blender-${PKG_VERSION}-linux-x64.tar.xz"
+EXPECTED_SHA256="32949925325bb85ee4273ea4c05841aa7abad81c5549c1543409f6824bc182fe"
+TAR_PATH="${WORK_DIR}/blender.tar.xz"
+PREFIX="/opt/blender"
+DEST="${STAGE_DIR}${PREFIX}"
+
+echo "  -> Downloading ${URL}..."
+curl -fL --retry 3 "${URL}" -o "${TAR_PATH}"
+
+ACTUAL_SHA256="$(sha256sum "${TAR_PATH}" | awk '{print $1}')"
+if [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+    echo "ERROR: SHA-256 mismatch for ${URL} (expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256})" >&2
+    exit 1
+fi
+
+UNPACK_DIR="${WORK_DIR}/unpacked"
+mkdir -p "${UNPACK_DIR}"
+tar -xJf "${TAR_PATH}" -C "${UNPACK_DIR}"
+rm -f "${TAR_PATH}"
+
+SRC_DIR="${UNPACK_DIR}/blender-${PKG_VERSION}-linux-x64"
+test -x "${SRC_DIR}/blender"
+
+mkdir -p "$(dirname "${DEST}")" "${STAGE_DIR}/usr/bin" \
+         "${STAGE_DIR}/usr/share/applications" \
+         "${STAGE_DIR}/usr/share/icons/hicolor/scalable/apps"
+
+mv "${SRC_DIR}" "${DEST}"
+rm -rf "${UNPACK_DIR}"
+
+# Install Blender icon
+if [ -f "${DEST}/blender.svg" ]; then
+    cp -L "${DEST}/blender.svg" "${STAGE_DIR}/usr/share/icons/hicolor/scalable/apps/blender.svg"
+fi
+
+# Bundle external non-glibc / non-GPU-driver shared libraries privately into /opt/blender/lib-extra
+# (e.g. libSM, libICE, libdecor, libXxf86vm, etc.) so Blender runs cleanly on Serenity without
+# overwriting base system libraries.
+python3 - "${DEST}" <<'PY'
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+blender_dir = Path(sys.argv[1])
+blender_bin = blender_dir / "blender"
+extra_dir = blender_dir / "lib-extra"
+extra_dir.mkdir(parents=True, exist_ok=True)
+
+skip_prefixes = (
+    "ld-linux-",
+    "libc.so",
+    "libm.so",
+    "libdl.so",
+    "libpthread.so",
+    "librt.so",
+    "libutil.so",
+    "libcrypt.so",
+    "libmvec.so",
+    "libstdc++.so",
+    "libgcc_s.so",
+    "libGL",
+    "libEGL",
+    "libGLES",
+    "libgbm",
+    "libdrm",
+    "libvulkan",
+    "libwayland-",
+    "libxkbcommon",
+)
+
+def is_inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+seen = set()
+queue = [blender_bin]
+lib_dir = blender_dir / "lib"
+if lib_dir.is_dir():
+    for so in sorted(lib_dir.rglob("*.so*")):
+        if so.is_file() and not so.is_symlink():
+            queue.append(so)
+
+while queue:
+    cur = queue.pop(0)
+    env = os.environ.copy()
+    ld_paths = [str(extra_dir)]
+    if lib_dir.is_dir():
+        ld_paths.append(str(lib_dir))
+    env["LD_LIBRARY_PATH"] = ":".join(ld_paths)
+    proc = subprocess.run(["ldd", str(cur)], capture_output=True, text=True, env=env)
+    for line in proc.stdout.splitlines():
+        for tok in line.split():
+            if not (tok.startswith("/usr/lib") or tok.startswith("/lib")):
+                continue
+            dep = Path(tok)
+            name = dep.name
+            if not dep.exists() or is_inside(dep, blender_dir):
+                continue
+            if name.startswith(skip_prefixes) or name in seen:
+                continue
+            seen.add(name)
+            dst = extra_dir / name
+            shutil.copy2(dep.resolve(), dst)
+            os.chmod(dst, 0o644)
+            queue.append(dst)
+
+# Also bundle libdecor plugins if present on the runner so Wayland CSD renders nicely.
+for decor_dir in Path("/usr/lib/x86_64-linux-gnu/libdecor/plugins-1").glob("*.so"):
+    if decor_dir.is_file():
+        dst_dir = extra_dir / "libdecor-plugins"
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(decor_dir.resolve(), dst_dir / decor_dir.name)
+        os.chmod(dst_dir / decor_dir.name, 0o644)
+
+print(f"  -> Bundled {len(seen)} external shared libraries into {extra_dir}")
+PY
+
+# Smoke tests against the staged tree
+export LD_LIBRARY_PATH="${DEST}/lib:${DEST}/lib-extra${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+LDD_OUT="$(ldd "${DEST}/blender")"
+if grep -q "not found" <<< "${LDD_OUT}"; then
+    echo "ERROR: unresolved shared library in staged blender:" >&2
+    echo "${LDD_OUT}" >&2
+    exit 1
+fi
+"${DEST}/blender" --version | tee "${WORK_DIR}/blender-version.txt"
+grep -q "Blender ${PKG_VERSION}" "${WORK_DIR}/blender-version.txt"
+"${DEST}/blender" --background --python-expr "import bpy; print('  -> bpy OK:', bpy.app.version_string)"
+rm -f "${WORK_DIR}/blender-version.txt"
+'''
+
+[install.scripts]
+"usr/bin/blender" = '''#!/bin/sh
+if [ -z "${LANG:-}" ] || [ "${LANG}" = "C" ] || [ "${LANG}" = "POSIX" ]; then
+    if [ -d /usr/lib/locale/en_US.utf8 ]; then
+        export LANG="en_US.UTF-8"
+    elif [ -d /usr/lib/locale/C.utf8 ]; then
+        export LANG="C.UTF-8"
+    fi
+fi
+export LD_LIBRARY_PATH="/opt/blender/lib:/opt/blender/lib-extra${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [ -d /opt/blender/lib-extra/libdecor-plugins ] && [ -z "${LIBDECOR_PLUGIN_DIR:-}" ]; then
+    export LIBDECOR_PLUGIN_DIR="/opt/blender/lib-extra/libdecor-plugins"
+fi
+exec /opt/blender/blender "$@"
+'''
+
+[install.inline]
+"usr/share/applications/blender.desktop" = '''[Desktop Entry]
+Version=1.0
+Name=Blender
+GenericName=3D Modeler
+Comment=3D modeling, animation, rendering and post-production
+Exec=/usr/bin/blender %f
+Icon=blender
+Terminal=false
+Type=Application
+StartupNotify=true
+StartupWMClass=blender
+Categories=Graphics;3DGraphics;
+MimeType=application/x-blender;
+Keywords=3d;cg;modeling;animation;painting;sculpting;texturing;video editing;video tracking;rendering;render engine;cycles;eevee;
+'''
