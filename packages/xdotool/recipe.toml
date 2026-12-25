@@ -1,0 +1,82 @@
+[package]
+name = "xdotool"
+version = "3.20160805.1-r1"
+arch = "x86_64-gnu"
+description = "Command-line X11 automation tool (keyboard/mouse/window control for Xwayland apps)"
+deps = ["serenity-base", "xwayland"]
+
+[source]
+type = "custom"
+script = '''
+mkdir -p "${STAGE_DIR}/usr/lib/xdotool/bin" "${STAGE_DIR}/usr/lib/xdotool/lib" "${STAGE_DIR}/usr/bin"
+
+XDO_BIN="$(command -v xdotool || true)"
+if [ -z "${XDO_BIN}" ] || [ ! -x "${XDO_BIN}" ]; then
+    echo "ERROR: xdotool binary not found on build host (install xdotool)" >&2
+    exit 1
+fi
+cp -L "${XDO_BIN}" "${STAGE_DIR}/usr/lib/xdotool/bin/xdotool"
+chmod 0755 "${STAGE_DIR}/usr/lib/xdotool/bin/xdotool"
+
+# Bundle non-glibc shared libraries (libxdo, libX11, libXtst, libXinerama, ...) privately into /usr/lib/xdotool/lib
+python3 - "${STAGE_DIR}/usr/lib/xdotool/bin" "${STAGE_DIR}/usr/lib/xdotool/lib" <<'PY'
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+bin_dir = Path(sys.argv[1])
+lib_dir = Path(sys.argv[2])
+lib_dir.mkdir(parents=True, exist_ok=True)
+skip = (
+    "ld-linux-",
+    "libc.so",
+    "libm.so",
+    "libdl.so",
+    "libpthread.so",
+    "librt.so",
+    "libutil.so",
+    "libcrypt.so",
+    "libmvec.so",
+)
+
+seen = set()
+queue = [p for p in sorted(bin_dir.iterdir()) if p.is_file()]
+
+while queue:
+    cur = queue.pop(0)
+    proc = subprocess.run(["ldd", str(cur)], capture_output=True, text=True)
+    for line in proc.stdout.splitlines():
+        for tok in line.split():
+            if tok.startswith("/") and (tok.startswith("/usr/lib") or tok.startswith("/lib")):
+                dep = Path(tok)
+                name = dep.name
+                if name.startswith(skip) or name in seen or not dep.exists():
+                    continue
+                seen.add(name)
+                dst = lib_dir / name
+                shutil.copy2(dep.resolve(), dst)
+                os.chmod(dst, 0o644)
+                queue.append(dst)
+
+print(f"  -> Bundled {len(seen)} shared libraries into {lib_dir}")
+PY
+
+# Smoke test staged binary against private lib dir
+export LD_LIBRARY_PATH="${STAGE_DIR}/usr/lib/xdotool/lib"
+LDD_OUT="$(ldd "${STAGE_DIR}/usr/lib/xdotool/bin/xdotool")"
+if grep -q "not found" <<< "${LDD_OUT}"; then
+    echo "ERROR: unresolved shared library in staged xdotool:" >&2
+    echo "${LDD_OUT}" >&2
+    exit 1
+fi
+"${STAGE_DIR}/usr/lib/xdotool/bin/xdotool" --version | grep -qi "xdotool"
+"${STAGE_DIR}/usr/lib/xdotool/bin/xdotool" help >/dev/null
+'''
+
+[install.scripts]
+"usr/bin/xdotool" = '''#!/bin/sh
+export LD_LIBRARY_PATH="/usr/lib/xdotool/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec /usr/lib/xdotool/bin/xdotool "$@"
+'''
