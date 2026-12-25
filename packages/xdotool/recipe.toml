@@ -71,8 +71,11 @@ if grep -q "not found" <<< "${LDD_OUT}"; then
     echo "${LDD_OUT}" >&2
     exit 1
 fi
-"${STAGE_DIR}/usr/lib/xdotool/bin/xdotool" --version | grep -qi "xdotool"
-"${STAGE_DIR}/usr/lib/xdotool/bin/xdotool" help >/dev/null
+# xdotool 3.20160805.1 calls xdo_new(NULL) even for --version/help, so on a headless CI runner
+# without DISPLAY it prints "Error: Can't open display: (null)". Verify dynamic linking succeeded.
+SMOKE_OUT="$("${STAGE_DIR}/usr/lib/xdotool/bin/xdotool" version 2>&1 || true)"
+echo "  -> xdotool smoke output: ${SMOKE_OUT}"
+grep -Eqi "xdotool|can't open display|failed creating new xdo" <<< "${SMOKE_OUT}"
 '''
 
 [install.scripts]
